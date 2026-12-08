@@ -31,7 +31,6 @@ fun RuntimeManagerScreen(runtime: LinuxRuntimeManager) {
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    // Auto-scroll to bottom whenever new terminal logs arrive
     LaunchedEffect(logs) {
         scrollState.animateScrollTo(scrollState.maxValue)
     }
@@ -121,7 +120,7 @@ fun RuntimeManagerScreen(runtime: LinuxRuntimeManager) {
             OutlinedTextField(
                 value = commandInput,
                 onValueChange = { commandInput = it },
-                placeholder = { Text("Command (e.g. npm i -g omniroute@3.8.50)") },
+                placeholder = { Text("Command (e.g. npm i -g omniroute@3.8.54)") },
                 singleLine = true,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(onSend = { runCommand() }),
