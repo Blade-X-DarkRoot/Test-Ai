@@ -16,7 +16,6 @@ jobs:
       - name: Pack Native PRoot Binaries into jniLibs (Android 16 W^X Safe)
         run: |
           set -e
-
           mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/termux_deb
 
           curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot" -o app/src/main/jniLibs/arm64-v8a/libproot.so
@@ -45,10 +44,13 @@ jobs:
       - name: Pre-Bundle OmniRoute 3.8.54 and OpenCode into APK Assets
         run: |
           set -e
-
           mkdir -p /tmp/ai_bundle_prefix app/src/main/assets
 
-          npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --legacy-peer-deps --no-audit --no-fund
+          npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --omit=dev --legacy-peer-deps --no-audit --no-fund
+
+          find /tmp/ai_bundle_prefix/node_modules -type f \( -name "*.md" -o -name "*.map" -o -name "*.d.ts" -o -name "LICENSE*" -o -name "CHANGELOG*" \) -delete || true
+
+          rm -rf /tmp/ai_bundle_prefix/node_modules/@img/*x64* /tmp/ai_bundle_prefix/node_modules/@esbuild/*x64* /tmp/ai_bundle_prefix/node_modules/@next/*x64* || true
 
           tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix node_modules
 
@@ -76,7 +78,7 @@ jobs:
           android.enableJetifier=true
           android.enableResourceOptimizations=false
           org.gradle.configuration-cache=false
-          org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
+          org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8
           EOF
 
           java -version
