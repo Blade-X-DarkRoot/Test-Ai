@@ -18,16 +18,31 @@ jobs:
       - name: Pack Native PRoot Binaries into jniLibs (arm64-v8a)
         run: |
           set -e
-          mkdir -p app/src/main/jniLibs/arm64-v8a
+          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/talloc_pkg
 
           curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot" -o app/src/main/jniLibs/arm64-v8a/libproot.so
 
-          curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/loader" -o app/src/main/jniLibs/arm64-v8a/libproot-loader.so || cp app/src/main/jniLibs/arm64-v8a/libproot.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          cp app/src/main/jniLibs/arm64-v8a/libproot.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so
 
-          curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/libtalloc.so.2" -o app/src/main/jniLibs/arm64-v8a/libtalloc.so
+          TALLOC_DEB=$(curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages" | awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}')
+
+          test -n "$TALLOC_DEB"
+
+          curl -fL "https://packages.termux.dev/apt/termux-main/$TALLOC_DEB" -o /tmp/talloc_pkg/libtalloc.deb
+
+          cd /tmp/talloc_pkg
+          ar x libtalloc.deb
+          tar -xf data.tar.*
+
+          TALLOC_SO=$(find . -name "libtalloc.so*" -type f | head -n 1)
+
+          test -n "$TALLOC_SO"
+
+          cp "$TALLOC_SO" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtalloc.so"
+
+          cd "$GITHUB_WORKSPACE"
 
           chmod +x app/src/main/jniLibs/arm64-v8a/*.so
-
           ls -lh app/src/main/jniLibs/arm64-v8a/
 
       - name: Set up Node.js 22 for Pre-Bundling
