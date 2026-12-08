@@ -19,6 +19,10 @@ android {
         }
     }
 
+    androidResources {
+        noCompress += listOf("gz", "tar")
+    }
+
     packaging {
         jniLibs {
             useLegacyPackaging = true
