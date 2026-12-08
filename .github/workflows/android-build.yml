@@ -1,0 +1,167 @@
+name: Build OmniCode AI APK
+
+on:
+  push:
+    branches: [ "main", "master" ]
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Pack Termux PRoot & Native Libs into jniLibs (Android 16 Safe)
+        run: |
+          sudo apt-get update -y
+          sudo apt-get install -y binutils patchelf zstd tar python3
+
+          python3 - << 'EOF'
+          import os, re, shutil, subprocess, tempfile, urllib.request
+
+          mirrors = [
+              "https://packages-cf.termux.dev/apt/termux-main",
+              "https://packages.termux.dev/apt/termux-main",
+              "https://mirrors.tuna.tsinghua.edu.cn/termux/apt/termux-main"
+          ]
+
+          headers = {"User-Agent": "Mozilla/5.0 (Linux; Android 16) AppleWebKit/537.36"}
+
+          def fetch_bytes(url):
+              last_err = None
+              for m in mirrors:
+                  full_url = f"{m}/{url.lstrip('/')}"
+                  try:
+                      req = urllib.request.Request(full_url, headers=headers)
+                      with urllib.request.urlopen(req, timeout=60) as resp:
+                          return resp.read()
+                  except Exception as e:
+                      last_err = e
+              raise RuntimeError(f"Failed fetching {url}: {last_err}")
+
+          pkgs_data = fetch_bytes("dists/stable/main/binary-aarch64/Packages")
+          text = pkgs_data.decode("utf-8", errors="replace")
+
+          def find_pkg(pkg_name):
+              for block in text.split("\n\n"):
+                  if re.search(rf"^Package:\s*{re.escape(pkg_name)}\s*$", block, re.M):
+                      m = re.search(r"^Filename:\s*(.+)", block, re.M)
+                      if m:
+                          return m.group(1).strip()
+              raise RuntimeError(f"Package not found: {pkg_name}")
+
+          wanted = ["proot", "libtalloc", "libandroid-shmem"]
+          jni = "app/src/main/jniLibs/arm64-v8a"
+
+          os.makedirs(jni, exist_ok=True)
+
+          with tempfile.TemporaryDirectory() as tmp:
+              for pkg in wanted:
+                  rel_path = find_pkg(pkg)
+                  deb_path = os.path.join(tmp, f"{pkg}.deb")
+
+                  print(f"Downloading: {rel_path}")
+
+                  with open(deb_path, "wb") as f:
+                      f.write(fetch_bytes(rel_path))
+
+                  subprocess.run(["ar", "x", deb_path], cwd=tmp, check=True)
+
+                  data_tar = None
+                  for fn in os.listdir(tmp):
+                      if fn.startswith("data.tar."):
+                          data_tar = os.path.join(tmp, fn)
+                          break
+
+                  if not data_tar:
+                      raise RuntimeError(f"No data.tar.* in {pkg}.deb")
+
+                  ext_dir = os.path.join(tmp, f"ext_{pkg}")
+                  os.makedirs(ext_dir, exist_ok=True)
+
+                  subprocess.run(["tar", "-xf", data_tar, "-C", ext_dir], check=True)
+
+                  for root, _, files in os.walk(ext_dir):
+                      for fn in files:
+                          src = os.path.join(root, fn)
+
+                          if fn == "proot":
+                              shutil.copy2(src, os.path.join(jni, "libproot.so"))
+
+                          elif fn == "loader":
+                              shutil.copy2(src, os.path.join(jni, "libproot-loader.so"))
+
+                          elif fn == "loader32":
+                              shutil.copy2(src, os.path.join(jni, "libproot-loader32.so"))
+
+                          elif fn.startswith("libtalloc.so"):
+                              shutil.copy2(src, os.path.join(jni, "libtalloc.so"))
+
+                          elif fn.startswith("libandroid-shmem.so"):
+                              shutil.copy2(src, os.path.join(jni, "libandroid-shmem.so"))
+
+                  os.remove(deb_path)
+
+                  if os.path.exists(data_tar):
+                      os.remove(data_tar)
+
+          for so_name in os.listdir(jni):
+              so_path = os.path.join(jni, so_name)
+              os.chmod(so_path, 0o755)
+
+              if so_name in ("libproot.so", "libtalloc.so", "libandroid-shmem.so"):
+                  subprocess.run(["patchelf", "--set-rpath", "$ORIGIN", so_path], check=False)
+
+          for req in ["libproot.so", "libproot-loader.so", "libtalloc.so"]:
+              full = os.path.join(jni, req)
+              if not os.path.exists(full) or os.path.getsize(full) == 0:
+                  raise RuntimeError(f"Missing or empty required lib: {req}")
+
+          print("===== PACKED arm64-v8a LIBS =====")
+          for f in sorted(os.listdir(jni)):
+              print(f, os.path.getsize(os.path.join(jni, f)))
+
+          EOF
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          java-version: '17'
+          distribution: 'temurin'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v4
+
+      - name: Setup Gradle (Cache Disabled)
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+          cache-disabled: true
+
+      - name: Install Android SDK platform and build tools
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager --install 'platform-tools' 'platforms;android-34' 'build-tools;34.0.0'
+
+      - name: Verify Build Environment
+        run: |
+          java -version
+          gradle --version
+          ls -la app/src/main/jniLibs/arm64-v8a
+          test -f app/src/main/jniLibs/arm64-v8a/libproot.so
+          test -f app/src/main/jniLibs/arm64-v8a/libproot-loader.so
+          test -f app/src/main/jniLibs/arm64-v8a/libtalloc.so
+
+      - name: Build OmniCode AI Debug APK
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+
+      - name: Upload OmniCode AI APK
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: OmniCode-AI-Android16-APK
+          path: app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
