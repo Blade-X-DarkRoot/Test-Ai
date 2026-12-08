@@ -2,7 +2,7 @@ name: Build OmniCode AI APK
 
 on:
   push:
-    branches: ["main", "master"]
+    branches: [ "main", "master" ]
   workflow_dispatch:
 
 jobs:
@@ -13,61 +13,43 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Pack Official Termux PRoot, Loader & libtalloc into jniLibs (Android 16 Safe)
+      - name: Pack Official Termux PRoot, Loader, libtalloc & libandroid-shmem into jniLibs
         run: |
           set -e
-
           mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/termux_deb
-
           PKG_INDEX=$(curl -fsSL "https://packages.termux.dev/apt/termux-main/dists/stable/main/binary-aarch64/Packages")
 
-          # 1. Official Termux proot package
-
+          # 1. Official Termux proot package (proot + loader)
           PROOT_DEB=$(echo "$PKG_INDEX" | awk '/^Package: proot$/{f=1} f && /^Filename:/{print $2; exit}')
-
-          test -n "$PROOT_DEB"
-
           curl -fL "https://packages.termux.dev/apt/termux-main/${PROOT_DEB}" -o /tmp/termux_deb/proot.deb
-
           mkdir -p /tmp/termux_deb/proot_extract
-
-          cd /tmp/termux_deb/proot_extract
-          ar x ../proot.deb
-          tar -xf data.tar.*
-
-          find /tmp/termux_deb/proot_extract -type f -name "proot" -exec cp -L {} "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libproot.so" \;
-
+          cd /tmp/termux_deb/proot_extract && ar x ../proot.deb && tar -xf data.tar.*
+          find /tmp/termux_deb/proot_extract -type f -name "proot" -exec cp -L {} "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libproot.so" \;
           LOADER_BIN=$(find /tmp/termux_deb/proot_extract -type f -name "*loader*" | head -n 1)
-
           if [ -n "$LOADER_BIN" ]; then
-            cp -L "$LOADER_BIN" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libproot-loader.so"
+            cp -L "$LOADER_BIN" "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libproot-loader.so"
           else
             echo "FATAL: loader binary not found in Termux proot package!"
-            find /tmp/termux_deb/proot_extract
             exit 1
           fi
 
           # 2. Official Termux libtalloc package
-
           TALLOC_DEB=$(echo "$PKG_INDEX" | awk '/^Package: libtalloc$/{f=1} f && /^Filename:/{print $2; exit}')
-
-          test -n "$TALLOC_DEB"
-
           curl -fL "https://packages.termux.dev/apt/termux-main/${TALLOC_DEB}" -o /tmp/termux_deb/libtalloc.deb
-
           mkdir -p /tmp/termux_deb/talloc_extract
+          cd /tmp/termux_deb/talloc_extract && ar x ../libtalloc.deb && tar -xf data.tar.*
+          find /tmp/termux_deb/talloc_extract -name "libtalloc.so*" -exec cp -L {} "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libtalloc.so" \;
 
-          cd /tmp/termux_deb/talloc_extract
-          ar x ../libtalloc.deb
-          tar -xf data.tar.*
+          # 3. Official Termux libandroid-shmem package
+          SHMEM_DEB=$(echo "$PKG_INDEX" | awk '/^Package: libandroid-shmem$/{f=1} f && /^Filename:/{print $2; exit}')
+          curl -fL "https://packages.termux.dev/apt/termux-main/${SHMEM_DEB}" -o /tmp/termux_deb/libandroid-shmem.deb
+          mkdir -p /tmp/termux_deb/shmem_extract
+          cd /tmp/termux_deb/shmem_extract && ar x ../libandroid-shmem.deb && tar -xf data.tar.*
+          find /tmp/termux_deb/shmem_extract -name "libandroid-shmem.so*" -exec cp -L {} "${GITHUB_WORKSPACE}/app/src/main/jniLibs/arm64-v8a/libandroid-shmem.so" \;
 
-          find /tmp/termux_deb/talloc_extract -name "libtalloc.so*" -exec cp -L {} "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtalloc.so" \;
-
-          cd "$GITHUB_WORKSPACE"
-
-          chmod +x app/src/main/jniLibs/arm64-v8a/*.so*
-
-          ls -lh app/src/main/jniLibs/arm64-v8a/*
+          cd "${GITHUB_WORKSPACE}"
+          chmod +x app/src/main/jniLibs/arm64-v8a/*.so
+          ls -lh app/src/main/jniLibs/arm64-v8a/
           file app/src/main/jniLibs/arm64-v8a/*.so
 
       - name: Setup Node.js 22 for Slim Pre-Bundling
@@ -78,29 +60,18 @@ jobs:
       - name: Pre-Bundle Slim OmniRoute 3.8.54 & OpenCode into APK Assets
         run: |
           set -e
-
           mkdir -p /tmp/ai_bundle_prefix app/src/main/assets
-
           npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --no-audit --no-fund --legacy-peer-deps --ignore-scripts
 
-          # Strip heavy desktop/x64 binaries, ONNX models, source maps, and docs
-
           cd /tmp/ai_bundle_prefix/node_modules
-
           rm -rf onnxruntime-node @img @next/swc-* @swc/core-* esbuild-* @esbuild/* typescript
-
           find . -type f \( -name "*.map" -o -name "*.d.ts" -o -name "*.md" -o -name "*.node" \) -delete
+          find . -type d \( -name "test" -o -name "tests" -o -name "__tests__" -o -name "docs" \) -exec rm -rf {} + 2>/dev/null || true
 
-          find . -type d \( -name "test" -o -name "tests" -o -name "docs" \) -exec rm -rf {} + 2>/dev/null || true
-
-          cd "$GITHUB_WORKSPACE"
-
+          cd "${GITHUB_WORKSPACE}"
           echo "=== Verifying OmniRoute 3.8.54 inside Bundle ==="
-
           node -e "console.log('Bundled OmniRoute Version:', require('/tmp/ai_bundle_prefix/node_modules/omniroute/package.json').version)"
-
           tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix node_modules
-
           ls -lh app/src/main/assets/ai_node_bundle.tar.gz
 
       - name: Set up JDK 17
@@ -127,7 +98,6 @@ jobs:
           org.gradle.configuration-cache=false
           org.gradle.jvmargs=-Xmx4096m -Dfile.encoding=UTF-8
           EOF
-
           java -version
           gradle --version
 
