@@ -15,49 +15,50 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Setup Node.js 22
-        uses: actions/setup-node@v4
-        with:
-          node-version: "22"
-
-      - name: Pre-Bundle OmniRoute 3.8.54 and OpenCode into APK Assets
-        run: |
-          set -e
-          mkdir -p app/src/main/assets
-          rm -rf /tmp/ai_bundle
-          mkdir -p /tmp/ai_bundle
-
-          npm install --prefix /tmp/ai_bundle --os=linux --cpu=arm64 --libc=glibc --no-audit --no-fund --legacy-peer-deps omniroute@3.8.54 opencode-ai
-
-          tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle node_modules
-
-          ls -lh app/src/main/assets/ai_node_bundle.tar.gz
-
-      - name: Pack Native PRoot Binary for arm64-v8a
+      - name: Pack Native PRoot Binaries into jniLibs (arm64-v8a)
         run: |
           set -e
           mkdir -p app/src/main/jniLibs/arm64-v8a
 
           curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot" -o app/src/main/jniLibs/arm64-v8a/libproot.so
 
-          chmod 755 app/src/main/jniLibs/arm64-v8a/libproot.so
+          curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/loader" -o app/src/main/jniLibs/arm64-v8a/libproot-loader.so || cp app/src/main/jniLibs/arm64-v8a/libproot.so app/src/main/jniLibs/arm64-v8a/libproot-loader.so
 
-          file app/src/main/jniLibs/arm64-v8a/libproot.so
+          curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/libtalloc.so.2" -o app/src/main/jniLibs/arm64-v8a/libtalloc.so
+
+          chmod +x app/src/main/jniLibs/arm64-v8a/*.so
+
+          ls -lh app/src/main/jniLibs/arm64-v8a/
+
+      - name: Set up Node.js 22 for Pre-Bundling
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Pre-Bundle OmniRoute 3.8.54 and OpenCode into APK Assets
+        run: |
+          set -e
+          mkdir -p /tmp/ai_bundle_prefix/lib app/src/main/assets
+
+          npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --legacy-peer-deps --no-audit --no-fund
+
+          tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix/lib node_modules
+
+          ls -lh app/src/main/assets/ai_node_bundle.tar.gz
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
         with:
-          java-version: "17"
-          distribution: "temurin"
+          java-version: '17'
+          distribution: 'temurin'
 
       - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
+        uses: android-actions/setup-android@v4
 
       - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v3
+        uses: gradle/actions/setup-gradle@v4
         with:
-          gradle-version: "8.7"
-          cache-disabled: false
+          gradle-version: '8.7'
 
       - name: Configure Gradle Properties
         run: |
@@ -71,7 +72,7 @@ jobs:
 
       - name: Build OmniCode AI Debug APK
         run: |
-          ./gradlew assembleDebug --no-daemon --stacktrace || gradle assembleDebug --no-daemon --stacktrace
+          gradle assembleDebug --no-daemon --stacktrace
 
       - name: Upload OmniCode AI APK
         if: success()
