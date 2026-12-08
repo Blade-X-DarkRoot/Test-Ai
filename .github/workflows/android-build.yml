@@ -2,9 +2,7 @@ name: Build OmniCode AI APK
 
 on:
   push:
-    branches:
-      - main
-      - master
+    branches: ["main", "master"]
   workflow_dispatch:
 
 jobs:
@@ -15,10 +13,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Pack Native PRoot Binaries into jniLibs (arm64-v8a)
+      - name: Pack Native PRoot Binaries into jniLibs (Android 16 W^X Safe)
         run: |
           set -e
-          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/talloc_pkg
+
+          mkdir -p app/src/main/jniLibs/arm64-v8a /tmp/termux_deb
 
           curl -fL "https://skirsten.github.io/proot-portable-android-binaries/aarch64/proot" -o app/src/main/jniLibs/arm64-v8a/libproot.so
 
@@ -28,36 +27,30 @@ jobs:
 
           test -n "$TALLOC_DEB"
 
-          curl -fL "https://packages.termux.dev/apt/termux-main/$TALLOC_DEB" -o /tmp/talloc_pkg/libtalloc.deb
+          curl -fL "https://packages.termux.dev/apt/termux-main/$TALLOC_DEB" -o /tmp/termux_deb/libtalloc.deb
 
-          cd /tmp/talloc_pkg
+          cd /tmp/termux_deb
           ar x libtalloc.deb
           tar -xf data.tar.*
 
-          TALLOC_SO=$(find . -name "libtalloc.so*" -type f | head -n 1)
-
-          test -n "$TALLOC_SO"
-
-          cp "$TALLOC_SO" "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtalloc.so"
+          find /tmp/termux_deb -name "libtalloc.so*" -exec cp -L {} "$GITHUB_WORKSPACE/app/src/main/jniLibs/arm64-v8a/libtalloc.so" \;
 
           cd "$GITHUB_WORKSPACE"
 
-          chmod +x app/src/main/jniLibs/arm64-v8a/*.so
-          ls -lh app/src/main/jniLibs/arm64-v8a/
+          chmod +x app/src/main/jniLibs/arm64-v8a/*.so*
 
-      - name: Set up Node.js 22 for Pre-Bundling
-        uses: actions/setup-node@v4
-        with:
-          node-version: '22'
+          ls -lh app/src/main/jniLibs/arm64-v8a/*
+          file app/src/main/jniLibs/arm64-v8a/*.so
 
       - name: Pre-Bundle OmniRoute 3.8.54 and OpenCode into APK Assets
         run: |
           set -e
-          mkdir -p /tmp/ai_bundle_prefix/lib app/src/main/assets
+
+          mkdir -p /tmp/ai_bundle_prefix app/src/main/assets
 
           npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --legacy-peer-deps --no-audit --no-fund
 
-          tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix/lib node_modules
+          tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix node_modules
 
           ls -lh app/src/main/assets/ai_node_bundle.tar.gz
 
@@ -70,12 +63,13 @@ jobs:
       - name: Setup Android SDK
         uses: android-actions/setup-android@v4
 
-      - name: Setup Gradle
-        uses: gradle/actions/setup-gradle@v4
+      - name: Setup Gradle (Cache Disabled)
+        uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
+          cache-disabled: true
 
-      - name: Configure Gradle Properties
+      - name: Configure Gradle Heap & Verify Build Environment
         run: |
           cat << 'EOF' > gradle.properties
           android.useAndroidX=true
@@ -84,6 +78,10 @@ jobs:
           org.gradle.configuration-cache=false
           org.gradle.jvmargs=-Xmx2048m -Dfile.encoding=UTF-8
           EOF
+
+          java -version
+          gradle --version
+          ls -la
 
       - name: Build OmniCode AI Debug APK
         run: |
