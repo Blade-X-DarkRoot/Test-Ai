@@ -26,8 +26,8 @@ data class CommandResult(
 class LinuxRuntimeManager(private val context: Context) {
 
     companion object {
-        // Stable verified OmniRoute version (3.8.55 has startup regression on PRoot)
-        const val STABLE_OMNIROUTE_VERSION = "3.8.50"
+        const val STABLE_OMNIROUTE_VERSION = "3.8.54"
+        const val BUNDLED_NODE_ASSET = "ai_node_bundle.tar.gz"
     }
 
     private val runtimeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -83,9 +83,9 @@ class LinuxRuntimeManager(private val context: Context) {
             prepareNativeLibraryLinks()
             val hasRootfs = File(rootfsDir, ".rootfs_ok_v4").exists() || File(rootfsDir, "bin/bash").exists()
             if (hasRootfs) {
-                writeAptNetworkConfig()
+                writeAptAndDnsConfig()
             }
-            val hasStack = File(rootfsDir, ".stack_verified_v4").exists()
+            val hasStack = File(rootfsDir, ".stack_verified_v5").exists()
             _isUbuntuReady.value = hasStack || hasRootfs
             appendLog("[Native PRoot] Path: ${prootBinary.absolutePath} (Exists: ${prootBinary.exists()}, Exec: ${prootBinary.canExecute()})")
             appendLog("[Native Loader] Path: ${prootLoader.absolutePath} (Exists: ${prootLoader.exists()}, Exec: ${prootLoader.canExecute()})")
@@ -96,11 +96,33 @@ class LinuxRuntimeManager(private val context: Context) {
         }
     }
 
-    private fun writeAptNetworkConfig() {
+    private fun writeAptAndDnsConfig() {
         try {
             val resolvConf = File(rootfsDir, "etc/resolv.conf")
             resolvConf.parentFile?.mkdirs()
-            resolvConf.writeText("nameserver 8.8.8.8\nnameserver 1.1.1.1\n")
+            resolvConf.writeText(
+                "nameserver 8.8.8.8\n" +
+                "nameserver 1.1.1.1\n" +
+                "nameserver 8.8.4.4\n" +
+                "options single-request-reopen timeout:2 attempts:3\n"
+            )
+
+            val nsswitchConf = File(rootfsDir, "etc/nsswitch.conf")
+            nsswitchConf.parentFile?.mkdirs()
+            nsswitchConf.writeText(
+                "passwd: files\n" +
+                "group: files\n" +
+                "shadow: files\n" +
+                "hosts: files dns\n" +
+                "networks: files\n" +
+                "protocols: files\n" +
+                "services: files\n"
+            )
+
+            val hostsFile = File(rootfsDir, "etc/hosts")
+            if (!hostsFile.exists()) {
+                hostsFile.writeText("127.0.0.1 localhost\n::1 localhost ip6-localhost ip6-loopback\n")
+            }
 
             val aptConf = File(rootfsDir, "etc/apt/apt.conf.d/99omnicode")
             aptConf.parentFile?.mkdirs()
@@ -160,20 +182,59 @@ class LinuxRuntimeManager(private val context: Context) {
         }
     }
 
+    private fun extractBundledNodePackagesIfAvailable(): Boolean {
+        return try {
+            val assetList = context.assets.list("") ?: emptyArray()
+            if (!assetList.contains(BUNDLED_NODE_ASSET)) {
+                appendLog("[Bundle] No pre-bundled asset found, will fallback to npm.")
+                return false
+            }
+            updateStatus("Extracting Pre-Bundled OmniRoute $STABLE_OMNIROUTE_VERSION + OpenCode (Offline Fast Mode)...")
+            val tempBundle = File(tmpDir, BUNDLED_NODE_ASSET)
+            context.assets.open(BUNDLED_NODE_ASSET).use { input ->
+                FileOutputStream(tempBundle).use { output ->
+                    input.copyTo(output)
+                }
+            }
+
+            val usrLibDir = File(rootfsDir, "usr/lib")
+            usrLibDir.mkdirs()
+            extractTarGz(tempBundle, usrLibDir)
+            if (tempBundle.exists()) tempBundle.delete()
+
+            val binDir = File(rootfsDir, "usr/bin")
+            binDir.mkdirs()
+            val binLinks = listOf(
+                "omniroute" to "../lib/node_modules/omniroute/bin/omniroute.js",
+                "opencode" to "../lib/node_modules/opencode-ai/bin/opencode"
+            )
+            for ((binName, relTarget) in binLinks) {
+                val targetFile = File(rootfsDir, "usr/lib/" + relTarget.removePrefix("../lib/"))
+                if (targetFile.exists()) {
+                    targetFile.setExecutable(true, false)
+                    val linkFile = File(binDir, binName)
+                    if (linkFile.exists()) linkFile.delete()
+                    val p = Runtime.getRuntime().exec(arrayOf("ln", "-sf", relTarget, linkFile.absolutePath))
+                    if (p.waitFor() != 0 || !linkFile.exists()) {
+                        linkFile.writeText("#!/usr/bin/env bash\nexec node /usr/lib/${relTarget.removePrefix("../lib/")} \"\$@\"\n")
+                        linkFile.setExecutable(true, false)
+                    }
+                }
+            }
+            appendLog("[Bundle] Pre-bundled OmniRoute $STABLE_OMNIROUTE_VERSION & OpenCode extracted successfully!")
+            true
+        } catch (e: Exception) {
+            appendLog("[Bundle Warning] ${e.message}")
+            false
+        }
+    }
+
     suspend fun installFullLinuxStack(): Boolean = withContext(Dispatchers.IO + NonCancellable) {
         if (isInstalling) return@withContext false
         isInstalling = true
         try {
-            if (!prootBinary.exists()) {
-                updateStatus("FATAL: libproot.so missing in nativeLibraryDir! Ensure arm64-v8a ABI is packaged.")
-                return@withContext false
-            }
-            if (!prootLoader.exists()) {
-                updateStatus("FATAL: libproot-loader.so missing in nativeLibraryDir! Rebuild APK with updated workflow.")
-                return@withContext false
-            }
-            if (!libTalloc.exists()) {
-                updateStatus("FATAL: libtalloc.so missing in nativeLibraryDir! Rebuild APK with updated workflow.")
+            if (!prootBinary.exists() || !prootLoader.exists() || !libTalloc.exists()) {
+                updateStatus("FATAL: Native PRoot libraries missing in APK!")
                 return@withContext false
             }
             prepareNativeLibraryLinks()
@@ -199,24 +260,24 @@ class LinuxRuntimeManager(private val context: Context) {
                 }
 
                 ensureRootfsPermissionsAndShells()
-                writeAptNetworkConfig()
+                writeAptAndDnsConfig()
 
                 rootfsMarker.writeText("ok")
                 _isUbuntuReady.value = true
-                appendLog("[Ubuntu] RootFS extracted & configured (IPv4 forced).")
+                appendLog("[Ubuntu] RootFS extracted & configured.")
             } else {
-                writeAptNetworkConfig()
+                writeAptAndDnsConfig()
             }
 
-            updateStatus("Verifying PRoot + Loader inside Ubuntu RootFS...")
+            updateStatus("Verifying PRoot inside Ubuntu RootFS...")
             val probe = executeInUbuntu("uname -a && echo PROOT_ALIVE", forceRootfs = true)
             if (!probe.isSuccess || !probe.output.contains("PROOT_ALIVE")) {
-                updateStatus("PRoot verification failed (Exit ${probe.exitCode}). Check Runtime Logs!")
+                updateStatus("PRoot verification failed (Exit ${probe.exitCode}).")
                 return@withContext false
             }
 
-            updateStatus("Installing Node.js 22, Git, OmniRoute ($STABLE_OMNIROUTE_VERSION) & OpenCode...")
-            val setupScript = """
+            updateStatus("Installing Node.js 22 & Base Tools...")
+            val nodeSetupScript = """
                 set -e
                 export DEBIAN_FRONTEND=noninteractive
                 apt-get -o Acquire::ForceIPv4=true update -y
@@ -225,26 +286,48 @@ class LinuxRuntimeManager(private val context: Context) {
                     curl -4 -fsSL https://deb.nodesource.com/setup_22.x | bash -
                     apt-get -o Acquire::ForceIPv4=true install -y --no-install-recommends nodejs
                 fi
-                npm config set fund false
-                npm config set audit false
-                npm install -g omniroute@$STABLE_OMNIROUTE_VERSION opencode-ai
                 node -v
                 npm -v
-                omniroute --version || true
-                opencode --version || true
-                echo "VERIFIED_OK"
             """.trimIndent()
 
-            val result = executeInUbuntu(setupScript, forceRootfs = true)
+            val nodeRes = executeInUbuntu(nodeSetupScript, forceRootfs = true)
+            if (!nodeRes.isSuccess) {
+                updateStatus("Node.js setup failed (Exit Code: ${nodeRes.exitCode}).")
+                return@withContext false
+            }
+
+            val extractedBundle = extractBundledNodePackagesIfAvailable()
+
+            val verifyCmd = if (extractedBundle) {
+                """
+                set -e
+                chmod -R +x /usr/lib/node_modules/.bin /usr/bin/omniroute /usr/bin/opencode 2>/dev/null || true
+                omniroute --version || node /usr/lib/node_modules/omniroute/bin/omniroute.js --version
+                opencode --version || true
+                echo "VERIFIED_OK"
+                """.trimIndent()
+            } else {
+                """
+                set -e
+                npm config set fund false
+                npm config set audit false
+                npm install -g omniroute@$STABLE_OMNIROUTE_VERSION opencode-ai --legacy-peer-deps
+                omniroute --version
+                opencode --version || true
+                echo "VERIFIED_OK"
+                """.trimIndent()
+            }
+
+            val result = executeInUbuntu(verifyCmd, forceRootfs = true)
             if (!result.isSuccess || !result.output.contains("VERIFIED_OK")) {
-                updateStatus("Installation FAILED (Exit Code: ${result.exitCode}). Check Runtime Logs!")
+                updateStatus("Verification FAILED (Exit Code: ${result.exitCode}). Check Runtime Logs!")
                 return@withContext false
             }
 
             syncOpenCodeConfig()
-            File(rootfsDir, ".stack_verified_v4").writeText("verified")
+            File(rootfsDir, ".stack_verified_v5").writeText("verified")
             _isUbuntuReady.value = true
-            updateStatus("SUCCESS: Ubuntu + Node.js + OmniRoute $STABLE_OMNIROUTE_VERSION + OpenCode Verified!")
+            updateStatus("SUCCESS: Ubuntu + Node.js 22 + Pre-Bundled OmniRoute $STABLE_OMNIROUTE_VERSION + OpenCode Ready!")
             return@withContext true
         } catch (e: Exception) {
             updateStatus("Setup Exception: ${e.message ?: "Unknown error"}")
@@ -346,16 +429,17 @@ class LinuxRuntimeManager(private val context: Context) {
 
     suspend fun startOmniRoute() = withContext(Dispatchers.IO) {
         if (_isOmniRouteRunning.value && isPortOpen("127.0.0.1", 20128)) return@withContext
-        appendLog("[OmniRoute] Starting AI Gateway ($STABLE_OMNIROUTE_VERSION) on http://127.0.0.1:20128 ...")
+        appendLog("[OmniRoute] Starting AI Gateway on http://127.0.0.1:20128 ...")
         runtimeScope.launch {
             try {
                 val startCmd = """
-                    CURRENT_VER=$(omniroute --version 2>/dev/null || echo "none")
-                    if ! command -v omniroute >/dev/null 2>&1 || echo "${'$'}CURRENT_VER" | grep -q "3.8.55"; then
-                        echo "[OmniRoute] Installing verified omniroute@$STABLE_OMNIROUTE_VERSION..."
-                        npm install -g omniroute@$STABLE_OMNIROUTE_VERSION
+                    if command -v omniroute >/dev/null 2>&1; then
+                        omniroute --port 20128
+                    elif [ -f /usr/lib/node_modules/omniroute/bin/omniroute.js ]; then
+                        node /usr/lib/node_modules/omniroute/bin/omniroute.js --port 20128
+                    else
+                        npm install -g omniroute@$STABLE_OMNIROUTE_VERSION --legacy-peer-deps && omniroute --port 20128
                     fi
-                    omniroute --port 20128
                 """.trimIndent()
                 val cmd = buildProotCommand(startCmd)
                 val pb = ProcessBuilder(cmd)
@@ -368,7 +452,7 @@ class LinuxRuntimeManager(private val context: Context) {
                 _isOmniRouteRunning.value = false
             }
         }
-        repeat(60) {
+        repeat(45) {
             delay(1000)
             if (isPortOpen("127.0.0.1", 20128)) {
                 _isOmniRouteRunning.value = true
@@ -376,7 +460,7 @@ class LinuxRuntimeManager(private val context: Context) {
                 return@withContext
             }
         }
-        appendLog("[OmniRoute] Warning: Port 20128 did not respond within 60s. Check logs above.")
+        appendLog("[OmniRoute] Warning: Port 20128 did not respond within 45s. Check logs above.")
     }
 
     fun stopOmniRoute() {
@@ -396,10 +480,11 @@ class LinuxRuntimeManager(private val context: Context) {
         runtimeScope.launch {
             try {
                 val startCmd = """
-                    if ! command -v opencode >/dev/null 2>&1; then
-                        npm install -g opencode-ai
+                    if command -v opencode >/dev/null 2>&1; then
+                        opencode serve --port 4096
+                    else
+                        npm install -g opencode-ai && opencode serve --port 4096
                     fi
-                    opencode serve --port 4096
                 """.trimIndent()
                 val cmd = buildProotCommand(startCmd)
                 val pb = ProcessBuilder(cmd)
@@ -459,7 +544,7 @@ class LinuxRuntimeManager(private val context: Context) {
             if (!tmpDir.exists()) tmpDir.mkdirs()
             if (!workspaceDir.exists()) workspaceDir.mkdirs()
 
-            writeAptNetworkConfig()
+            writeAptAndDnsConfig()
 
             val wrappedCommand = "mkdir -p /root /workspace /tmp && cd /workspace && $trimmed"
             val cmd = buildProotCommand(wrappedCommand)
@@ -530,6 +615,8 @@ class LinuxRuntimeManager(private val context: Context) {
         env["HOME"] = "/root"
         env["TMPDIR"] = "/tmp"
         env["PATH"] = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+        env["NODE_PATH"] = "/usr/lib/node_modules"
+        env["NODE_OPTIONS"] = "--dns-result-order=ipv4first"
         env["TERM"] = "dumb"
         env["NO_COLOR"] = "1"
         env.putAll(extraEnv)
