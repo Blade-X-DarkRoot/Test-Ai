@@ -36,25 +36,9 @@ jobs:
 
           cd "$GITHUB_WORKSPACE"
 
-          chmod +x app/src/main/jniLibs/arm64-v8a/*.so*
+          chmod +x app/src/main/jniLibs/arm64-v8a/*.so
 
-          ls -lh app/src/main/jniLibs/arm64-v8a/*
-          file app/src/main/jniLibs/arm64-v8a/*.so
-
-      - name: Pre-Bundle OmniRoute 3.8.54 and OpenCode into APK Assets
-        run: |
-          set -e
-          mkdir -p /tmp/ai_bundle_prefix app/src/main/assets
-
-          npm install --prefix /tmp/ai_bundle_prefix omniroute@3.8.54 opencode-ai --omit=dev --legacy-peer-deps --no-audit --no-fund
-
-          find /tmp/ai_bundle_prefix/node_modules -type f \( -name "*.md" -o -name "*.map" -o -name "*.d.ts" -o -name "LICENSE*" -o -name "CHANGELOG*" \) -delete || true
-
-          rm -rf /tmp/ai_bundle_prefix/node_modules/@img/*x64* /tmp/ai_bundle_prefix/node_modules/@esbuild/*x64* /tmp/ai_bundle_prefix/node_modules/@next/*x64* || true
-
-          tar -czf app/src/main/assets/ai_node_bundle.tar.gz -C /tmp/ai_bundle_prefix node_modules
-
-          ls -lh app/src/main/assets/ai_node_bundle.tar.gz
+          ls -lh app/src/main/jniLibs/arm64-v8a/
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -83,7 +67,6 @@ jobs:
 
           java -version
           gradle --version
-          ls -la
 
       - name: Build OmniCode AI Debug APK
         run: |
